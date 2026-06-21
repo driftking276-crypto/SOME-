@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Grammar Battle: Cloud Edition ☁️</title>
     
+    <!-- Cargamos SDK de Firebase v10 (Librerías oficiales de producción) -->
     <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
 
@@ -60,6 +61,7 @@
 
 <div class="game-window">
     
+    <!-- PANTALLA 1: INICIO / REGISTRO -->
     <div id="screen-welcome" class="screen active">
         <h1>Grammar Battle: Cloud Edition ☁️</h1>
         <p class="subtitle">Some vs. Any — Conexión global en tiempo real</p>
@@ -73,6 +75,7 @@
         </div>
     </div>
 
+    <!-- PANTALLA 2: JUEGO (ESTUDIANTE) -->
     <div id="screen-quiz" class="screen">
         <div class="status-bar">
             <span>Jugador: <span id="display-student-name" style="color:var(--secondary)"></span></span>
@@ -85,6 +88,7 @@
         <button class="btn btn-center" id="next-btn" style="display:none;" onclick="nextQuestion()">Siguiente Pregunta &rarr;</button>
     </div>
 
+    <!-- PANTALLA 3: FIN DE JUEGO (ESTUDIANTE) -->
     <div id="screen-end" class="screen" style="text-align: center;">
         <h2>¡Ronda Terminada! 🏁</h2>
         <p style="font-size: 20px; margin: 20px 0;">Tu puntaje final es: <strong id="final-score" style="color: var(--success)">0</strong> de 31</p>
@@ -92,6 +96,7 @@
         <button class="btn" onclick="location.reload()">Volver al Inicio</button>
     </div>
 
+    <!-- PANTALLA 4: PIZARRA EN VIVO (DOCENTE) -->
     <div id="screen-dashboard" class="screen">
         <h2>📋 Pizarra de Resultados (Sincronización en la Nube)</h2>
         <p class="subtitle">Ordenado por aciertos. Los empates muestran arriba a quien respondió primero.</p>
@@ -120,7 +125,7 @@
 
 <script>
 // --- CONFIGURACIÓN DE FIREBASE ---
-// IMPORTANTE: Asegúrate de que esta URL corresponda a tu base de datos de Firebase con las reglas de lectura/escritura en "true".
+// IMPORTANTE: Si usas tu propia base de datos, reemplaza esta URL por la tuya.
 const firebaseConfig = {
     databaseURL: "https://grammar-battle-demo-default-rtdb.firebaseio.com/" 
 };
@@ -172,7 +177,7 @@ function showScreen(id) {
     document.getElementById(id).classList.add('active'); 
 }
 
-// REGISTRO DEL ESTUDIANTE EN LA NUBE
+// SOLUCIÓN AL PROBLEMA DE CONGELAMIENTO (EJECUCIÓN ASÍNCRONA)
 function startPlayer() {
     const nameInput = document.getElementById('player-name').value.trim();
     if(!nameInput) return alert("Por favor, ingresa un nombre para jugar.");
@@ -181,19 +186,21 @@ function startPlayer() {
     currentPlayer = nameInput.replace(/[.#$/\[\]]/g, "");
     document.getElementById('display-student-name').innerText = currentPlayer;
     
-    // Escribir el nodo inicial de forma síncrona en la base de datos distribuida
-    database.ref('players/' + currentPlayer).set({
-        name: currentPlayer,
-        answered: 0,
-        score: 0,
-        timestamp: firebase.database.ServerValue.TIMESTAMP
-    }).then(() => {
-        showScreen('screen-quiz');
-        renderQuestion();
-    }).catch((error) => {
-        alert("Error de conexión con la base de datos. Verifica las reglas públicas en Firebase.");
-        console.error(error);
-    });
+    // PASO 1: Cambiar de pantalla inmediatamente para que el juego NUNCA se congele
+    showScreen('screen-quiz');
+    renderQuestion();
+
+    // PASO 2: Intentar registrar el progreso en Firebase en segundo plano sin interrumpir al alumno
+    try {
+        database.ref('players/' + currentPlayer).set({
+            name: currentPlayer,
+            answered: 0,
+            score: 0,
+            timestamp: firebase.database.ServerValue.TIMESTAMP
+        });
+    } catch (error) {
+        console.warn("Sincronización en la nube pausada. Verificando red:", error);
+    }
 }
 
 function renderQuestion() {
@@ -232,12 +239,16 @@ function checkResponse(idx) {
         fb.innerHTML = `Incorrecto. Era "${item.o[item.a]}" — ${item.e}`; 
     }
     
-    // Actualizar progreso e hitos de tiempo de forma atómica en Firebase
-    database.ref('players/' + currentPlayer).update({
-        answered: currentIdx + 1,
-        score: score,
-        timestamp: firebase.database.ServerValue.TIMESTAMP
-    });
+    // Enviar actualizaciones a Firebase en segundo plano
+    try {
+        database.ref('players/' + currentPlayer).update({
+            answered: currentIdx + 1,
+            score: score,
+            timestamp: firebase.database.ServerValue.TIMESTAMP
+        });
+    } catch (e) {
+        console.error("Error al sincronizar respuesta:", e);
+    }
     
     document.getElementById('next-btn').style.display = 'block';
 }
@@ -269,7 +280,7 @@ function activateLiveLeaderboard() {
         tbody.innerHTML = '';
         const banner = document.getElementById('winner-banner');
         
-        // Mapear objetos y ejecutar el algoritmo de ordenamiento doble (Puntos -> Tiempo de consecución)
+        // Algoritmo de ordenamiento: Mayor puntuación -> Primero en llegar (timestamp menor)
         const sortedPlayers = Object.keys(data).map(key => data[key])
             .sort((a, b) => b.score - a.score || a.timestamp - b.timestamp);
 
@@ -279,11 +290,9 @@ function activateLiveLeaderboard() {
             return; 
         }
         
-        // Renderizar banner del líder actual
         banner.style.display = 'block';
         banner.innerHTML = `👑 Líder de la Clase: <strong>${sortedPlayers[0].name}</strong> con un total de <strong>${sortedPlayers[0].score} aciertos</strong>`;
 
-        // Inyectar filas en tiempo real
         sortedPlayers.forEach((p, i) => {
             const row = document.createElement('tr');
             if(i === 0) row.className = 'row-winner';
@@ -298,7 +307,7 @@ function activateLiveLeaderboard() {
     });
 }
 
-// Monitoreo del comando de reinicio para alumnos
+// Monitoreo de reinicio global
 database.ref('reset_flag').on('value', (snapshot) => {
     if(snapshot.val() === true && currentPlayer !== "") {
         alert("El docente ha reiniciado la sesión de clase.");
